@@ -1,0 +1,8 @@
+*.exe
+*.pdb
+app.ico
+settings.json
+*.tmp
+selftest_report.txt
+__pycache__/
+.vs/
