@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security;
+using System.Security.Principal;
 using System.Text;
+using System.Xml;
 using Microsoft.Win32;
 
 namespace HappKillSwitch
@@ -182,7 +185,9 @@ namespace HappKillSwitch
             File.Delete(tempPath);
         }
 
-        public static bool IsAutoStartEnabled()
+        public const string ScheduledTaskName = "HappKillSwitch";
+
+        public static bool IsLegacyRegistryAutoStartEnabled()
         {
             try
             {
@@ -202,31 +207,199 @@ namespace HappKillSwitch
             }
         }
 
-        public static void SetAutoStart(bool enabled, string exePath)
+        public static void RemoveLegacyRegistryAutoStart()
         {
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, true))
                 {
-                    if (key == null)
+                    if (key != null && key.GetValue(RunValueName) != null)
                     {
-                        return;
-                    }
-                    if (enabled)
-                    {
-                        key.SetValue(RunValueName, "\"" + exePath + "\" --minimized");
-                    }
-                    else
-                    {
-                        if (key.GetValue(RunValueName) != null)
-                        {
-                            key.DeleteValue(RunValueName, false);
-                        }
+                        key.DeleteValue(RunValueName, false);
                     }
                 }
             }
             catch
             {
+            }
+        }
+
+        public static string BuildElevatedTaskXml(string exePath, string userSid)
+        {
+            string escapedExe = SecurityElement.Escape(exePath ?? string.Empty);
+            string workDir = string.Empty;
+            try
+            {
+                workDir = Path.GetDirectoryName(exePath) ?? string.Empty;
+            }
+            catch
+            {
+            }
+            string escapedDir = SecurityElement.Escape(workDir);
+            string escapedSid = SecurityElement.Escape(userSid ?? string.Empty);
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-16\"?>");
+            sb.AppendLine("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">");
+            sb.AppendLine("  <RegistrationInfo>");
+            sb.AppendLine("    <Description>Starts HappKillSwitch with administrator privileges at user logon</Description>");
+            sb.AppendLine("  </RegistrationInfo>");
+            sb.AppendLine("  <Triggers>");
+            sb.AppendLine("    <LogonTrigger>");
+            sb.AppendLine("      <Enabled>true</Enabled>");
+            if (!string.IsNullOrEmpty(escapedSid))
+            {
+                sb.AppendLine(string.Format("      <UserId>{0}</UserId>", escapedSid));
+            }
+            sb.AppendLine("      <Delay>PT2S</Delay>");
+            sb.AppendLine("    </LogonTrigger>");
+            sb.AppendLine("  </Triggers>");
+            sb.AppendLine("  <Principals>");
+            sb.AppendLine("    <Principal id=\"Author\">");
+            if (!string.IsNullOrEmpty(escapedSid))
+            {
+                sb.AppendLine(string.Format("      <UserId>{0}</UserId>", escapedSid));
+            }
+            sb.AppendLine("      <LogonType>InteractiveToken</LogonType>");
+            sb.AppendLine("      <RunLevel>HighestAvailable</RunLevel>");
+            sb.AppendLine("    </Principal>");
+            sb.AppendLine("  </Principals>");
+            sb.AppendLine("  <Settings>");
+            sb.AppendLine("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
+            sb.AppendLine("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>");
+            sb.AppendLine("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>");
+            sb.AppendLine("    <AllowHardTerminate>true</AllowHardTerminate>");
+            sb.AppendLine("    <StartWhenAvailable>true</StartWhenAvailable>");
+            sb.AppendLine("    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>");
+            sb.AppendLine("    <AllowStartOnDemand>true</AllowStartOnDemand>");
+            sb.AppendLine("    <Enabled>true</Enabled>");
+            sb.AppendLine("    <Hidden>false</Hidden>");
+            sb.AppendLine("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
+            sb.AppendLine("    <Priority>5</Priority>");
+            sb.AppendLine("  </Settings>");
+            sb.AppendLine("  <Actions Context=\"Author\">");
+            sb.AppendLine("    <Exec>");
+            sb.AppendLine(string.Format("      <Command>{0}</Command>", escapedExe));
+            sb.AppendLine("      <Arguments>--minimized</Arguments>");
+            if (!string.IsNullOrEmpty(escapedDir))
+            {
+                sb.AppendLine(string.Format("      <WorkingDirectory>{0}</WorkingDirectory>", escapedDir));
+            }
+            sb.AppendLine("    </Exec>");
+            sb.AppendLine("  </Actions>");
+            sb.AppendLine("</Task>");
+            return sb.ToString();
+        }
+
+        public static bool IsElevatedTaskRegistered(out string registeredExePath)
+        {
+            registeredExePath = string.Empty;
+            try
+            {
+                Type schedType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedType == null)
+                {
+                    return false;
+                }
+                dynamic svc = Activator.CreateInstance(schedType);
+                svc.Connect();
+                dynamic folder = svc.GetFolder("\\");
+                dynamic task = folder.GetTask(ScheduledTaskName);
+                if (task == null)
+                {
+                    return false;
+                }
+                bool enabled = (bool)task.Enabled;
+                string xml = task.Xml as string;
+                if (!string.IsNullOrEmpty(xml))
+                {
+                    XmlDocument doc = new XmlDocument();
+                    doc.LoadXml(xml);
+                    XmlNodeList nodes = doc.GetElementsByTagName("Command");
+                    if (nodes != null && nodes.Count > 0)
+                    {
+                        registeredExePath = (nodes[0].InnerText ?? string.Empty).Trim();
+                    }
+                }
+                return enabled;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsAutoStartEnabled()
+        {
+            string dummy;
+            return IsElevatedTaskRegistered(out dummy) || IsLegacyRegistryAutoStartEnabled();
+        }
+
+        public static bool RegisterElevatedAutoStartTask(string exePath, out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            try
+            {
+                Type schedType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedType == null)
+                {
+                    errorMessage = "Планировщик заданий Windows (Schedule.Service) недоступен.";
+                    return false;
+                }
+
+                string sid = string.Empty;
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                if (id != null && id.User != null)
+                {
+                    sid = id.User.Value;
+                }
+
+                string xml = BuildElevatedTaskXml(exePath, sid);
+                dynamic svc = Activator.CreateInstance(schedType);
+                svc.Connect();
+                dynamic folder = svc.GetFolder("\\");
+                folder.RegisterTask(ScheduledTaskName, xml, 6, null, null, 3, null);
+                RemoveLegacyRegistryAutoStart();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
+        }
+
+        public static bool UnregisterElevatedAutoStartTask(out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            RemoveLegacyRegistryAutoStart();
+            try
+            {
+                Type schedType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedType == null)
+                {
+                    return true;
+                }
+                dynamic svc = Activator.CreateInstance(schedType);
+                svc.Connect();
+                dynamic folder = svc.GetFolder("\\");
+                try
+                {
+                    dynamic existing = folder.GetTask(ScheduledTaskName);
+                    if (existing != null)
+                    {
+                        folder.DeleteTask(ScheduledTaskName, 0);
+                    }
+                }
+                catch
+                {
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
             }
         }
     }

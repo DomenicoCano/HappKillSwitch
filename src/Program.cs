@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml;
 
 namespace HappKillSwitch
 {
@@ -41,6 +42,34 @@ namespace HappKillSwitch
                     string outDir = args.Length > 1 ? args[1] : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "docs");
                     return RunDemoScreenshots(outDir);
                 }
+
+                if (string.Equals(args[0], "--disable-autostart-only", StringComparison.OrdinalIgnoreCase))
+                {
+                    string err;
+                    return AppConfig.UnregisterElevatedAutoStartTask(out err) ? 0 : 1;
+                }
+
+                if (string.Equals(args[0], "--install-to-and-autostart", StringComparison.OrdinalIgnoreCase) && args.Length > 1)
+                {
+                    return RunInstallAndAutostart(args[1]);
+                }
+            }
+
+            bool enableAutostartRestart = false;
+            bool startMinimized = false;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--enable-autostart-restart", StringComparison.OrdinalIgnoreCase))
+                    {
+                        enableAutostartRestart = true;
+                    }
+                    else if (string.Equals(args[i], "--minimized", StringComparison.OrdinalIgnoreCase))
+                    {
+                        startMinimized = true;
+                    }
+                }
             }
 
             try
@@ -51,34 +80,134 @@ namespace HappKillSwitch
             {
             }
 
-            bool createdNew;
-            using (Mutex mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            Mutex mutex = null;
+            bool createdNew = false;
+            try
             {
+                int attempts = enableAutostartRestart ? 20 : 1;
+                for (int a = 0; a < attempts; a++)
+                {
+                    mutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
+                    if (createdNew)
+                    {
+                        break;
+                    }
+                    mutex.Dispose();
+                    mutex = null;
+                    if (a + 1 < attempts)
+                    {
+                        Thread.Sleep(200);
+                    }
+                }
+
                 if (!createdNew)
                 {
                     ActivateExistingWindow();
                     return 0;
                 }
 
+                if (enableAutostartRestart && NativeMethods.IsRunningAsAdmin())
+                {
+                    string err;
+                    AppConfig.RegisterElevatedAutoStartTask(Application.ExecutablePath, out err);
+                }
+
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-
-                bool startMinimized = false;
-                if (args != null)
-                {
-                    for (int i = 0; i < args.Length; i++)
-                    {
-                        if (string.Equals(args[i], "--minimized", StringComparison.OrdinalIgnoreCase))
-                        {
-                            startMinimized = true;
-                        }
-                    }
-                }
 
                 using (MainForm form = new MainForm(startMinimized))
                 {
                     Application.Run(form);
                 }
+            }
+            finally
+            {
+                if (mutex != null)
+                {
+                    if (createdNew)
+                    {
+                        try { mutex.ReleaseMutex(); } catch { }
+                    }
+                    mutex.Dispose();
+                }
+            }
+
+            return 0;
+        }
+
+        private static int RunInstallAndAutostart(string destPath)
+        {
+            if (string.IsNullOrEmpty(destPath))
+            {
+                return 1;
+            }
+
+            int myPid = Process.GetCurrentProcess().Id;
+            Process[] procs = Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName);
+            for (int i = 0; i < procs.Length; i++)
+            {
+                Process p = procs[i];
+                try
+                {
+                    if (p.Id != myPid)
+                    {
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    p.Dispose();
+                }
+            }
+
+            if (!string.Equals(Application.ExecutablePath, destPath, StringComparison.OrdinalIgnoreCase))
+            {
+                string destDir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
+                {
+                    Directory.CreateDirectory(destDir);
+                }
+
+                bool copied = false;
+                for (int attempt = 0; attempt < 12; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(Application.ExecutablePath, destPath, true);
+                        copied = true;
+                        break;
+                    }
+                    catch
+                    {
+                        Thread.Sleep(250);
+                    }
+                }
+                if (!copied)
+                {
+                    return 2;
+                }
+            }
+
+            string err;
+            if (!AppConfig.RegisterElevatedAutoStartTask(destPath, out err))
+            {
+                return 3;
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = destPath;
+                psi.WorkingDirectory = Path.GetDirectoryName(destPath);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch
+            {
             }
 
             return 0;
@@ -322,6 +451,33 @@ namespace HappKillSwitch
             {
                 allPass = false;
                 lines.Add("[FAIL] UI Form Instantiation threw: " + ex.Message);
+            }
+
+            // Test 6: Task Scheduler Autostart XML & Query
+            try
+            {
+                string taskXml = AppConfig.BuildElevatedTaskXml(@"C:\Тест & Папка\HappKillSwitch.exe", "S-1-5-21-1000");
+                XmlDocument doc = new XmlDocument();
+                doc.LoadXml(taskXml);
+                string regPath;
+                AppConfig.IsElevatedTaskRegistered(out regPath);
+
+                if (taskXml.Contains("<RunLevel>HighestAvailable</RunLevel>") &&
+                    taskXml.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") &&
+                    taskXml.Contains("<Arguments>--minimized</Arguments>"))
+                {
+                    lines.Add("[PASS] Task Scheduler Autostart XML & Query: valid HighestAvailable XML and non-throwing Schedule.Service query.");
+                }
+                else
+                {
+                    allPass = false;
+                    lines.Add("[FAIL] Task Scheduler Autostart XML & Query: missing expected XML elements.");
+                }
+            }
+            catch (Exception ex)
+            {
+                allPass = false;
+                lines.Add("[FAIL] Task Scheduler Autostart XML & Query threw: " + ex.Message);
             }
 
             string output = string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;

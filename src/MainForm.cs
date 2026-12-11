@@ -85,6 +85,11 @@ namespace HappKillSwitch
                 ? "Запущено с правами Администратора (доступны все режимы защиты)."
                 : "Запущено в обычном режиме (режим закрытия процессов работает без прав админа).");
 
+            if (NativeMethods.IsRunningAsAdmin())
+            {
+                EnsureElevatedAutoStartSynced();
+            }
+
             if (startMinimized)
             {
                 WindowState = FormWindowState.Minimized;
@@ -514,16 +519,13 @@ namespace HappKillSwitch
             };
 
             _autoStartCheck = new CheckBox();
-            _autoStartCheck.Text = "Запускать HappKillSwitch автоматически вместе с Windows (свёрнутым в трей)";
+            _autoStartCheck.Text = "Запускать с Windows автоматически с правами Администратора (без окна UAC)";
             _autoStartCheck.AutoSize = true;
             _autoStartCheck.Margin = new Padding(2, 2, 2, 0);
             _autoStartCheck.CheckedChanged += delegate
             {
                 if (_isLoadingUi) return;
-                AppConfig.SetAutoStart(_autoStartCheck.Checked, Application.ExecutablePath);
-                AppendLog(_autoStartCheck.Checked
-                    ? "Автозапуск с Windows включён."
-                    : "Автозапуск с Windows отключён.");
+                HandleAutoStartToggled(_autoStartCheck.Checked);
             };
 
             actionGrid.Controls.Add(_actionModeCombo, 0, 0);
@@ -1063,6 +1065,125 @@ namespace HappKillSwitch
                     _trayIcon.Icon = _trayIconRed;
                     _trayIcon.Text = "HappKillSwitch — VPN ОТКЛЮЧЁН!";
                 }
+            }
+        }
+
+        private void EnsureElevatedAutoStartSynced()
+        {
+            string taskExe;
+            bool hasTask = AppConfig.IsElevatedTaskRegistered(out taskExe);
+            bool hasLegacy = AppConfig.IsLegacyRegistryAutoStartEnabled();
+            if (hasLegacy || (hasTask && !string.Equals(taskExe, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                string err;
+                if (AppConfig.RegisterElevatedAutoStartTask(Application.ExecutablePath, out err))
+                {
+                    _isLoadingUi = true;
+                    _autoStartCheck.Checked = true;
+                    _isLoadingUi = false;
+                    AppendLog("Автозапуск обновлён: задача Планировщика Windows с правами Администратора активна.");
+                }
+                else if (!string.IsNullOrEmpty(err))
+                {
+                    AppendLog("Не удалось обновить задачу автозапуска: " + err);
+                }
+            }
+        }
+
+        private void HandleAutoStartToggled(bool desired)
+        {
+            if (desired)
+            {
+                if (NativeMethods.IsRunningAsAdmin())
+                {
+                    string err;
+                    if (AppConfig.RegisterElevatedAutoStartTask(Application.ExecutablePath, out err))
+                    {
+                        AppendLog("Автозапуск с правами Администратора включён (Планировщик заданий Windows).");
+                    }
+                    else
+                    {
+                        _isLoadingUi = true;
+                        _autoStartCheck.Checked = false;
+                        _isLoadingUi = false;
+                        AppendLog("Ошибка настройки автозапуска: " + err);
+                    }
+                    return;
+                }
+
+                SaveSettingsSafe();
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = Application.ExecutablePath;
+                    psi.Arguments = "--enable-autostart-restart";
+                    psi.UseShellExecute = true;
+                    psi.Verb = "runas";
+                    Process.Start(psi);
+                    ExitApplication();
+                }
+                catch
+                {
+                    _isLoadingUi = true;
+                    _autoStartCheck.Checked = false;
+                    _isLoadingUi = false;
+                    AppendLog("Отменено: для автозапуска с правами Администратора нужно один раз подтвердить UAC.");
+                }
+                return;
+            }
+
+            AppConfig.RemoveLegacyRegistryAutoStart();
+            string taskExe;
+            if (!AppConfig.IsElevatedTaskRegistered(out taskExe))
+            {
+                AppendLog("Автозапуск с Windows отключён.");
+                return;
+            }
+
+            if (NativeMethods.IsRunningAsAdmin())
+            {
+                string err;
+                if (AppConfig.UnregisterElevatedAutoStartTask(out err))
+                {
+                    AppendLog("Автозапуск с Windows отключён.");
+                }
+                else
+                {
+                    _isLoadingUi = true;
+                    _autoStartCheck.Checked = true;
+                    _isLoadingUi = false;
+                    AppendLog("Не удалось удалить задачу автозапуска: " + err);
+                }
+                return;
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = Application.ExecutablePath;
+                psi.Arguments = "--disable-autostart-only";
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process p = Process.Start(psi);
+                if (p != null)
+                {
+                    p.WaitForExit(10000);
+                }
+            }
+            catch
+            {
+            }
+
+            if (AppConfig.IsElevatedTaskRegistered(out taskExe))
+            {
+                _isLoadingUi = true;
+                _autoStartCheck.Checked = true;
+                _isLoadingUi = false;
+                AppendLog("Отменено: удаление задачи автозапуска требует прав Администратора.");
+            }
+            else
+            {
+                AppendLog("Автозапуск с Windows отключён.");
             }
         }
 
