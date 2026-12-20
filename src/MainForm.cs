@@ -21,6 +21,7 @@ namespace HappKillSwitch
         private bool? _lastConnectedState = null;
         private bool _lastMonitoringState = true;
         private bool _checkInProgress = false;
+        private VpnCheckResult _lastCheckResult = null;
 
         // Status banner controls
         private Panel _bannerPanel;
@@ -60,6 +61,9 @@ namespace HappKillSwitch
 
         // Log
         private ListBox _logBox;
+        private Button _copyLogBtn;
+        private Button _saveLogBtn;
+        private Button _clearLogBtn;
 
         // Tray
         private NotifyIcon _trayIcon;
@@ -81,9 +85,11 @@ namespace HappKillSwitch
             _pollTimer.Tick += OnPollTick;
             _pollTimer.Start();
 
+            LoadPreviousSessionLogTail();
+
             AppendLog(NativeMethods.IsRunningAsAdmin()
-                ? "Запущено с правами Администратора (доступны все режимы защиты)."
-                : "Запущено в обычном режиме (режим закрытия процессов работает без прав админа).");
+                ? string.Format("Запущено (v{0}) с правами Администратора (доступны все режимы защиты).", DiagnosticLogger.AppVersion)
+                : string.Format("Запущено (v{0}) в обычном режиме (режим закрытия процессов работает без прав админа).", DiagnosticLogger.AppVersion));
 
             if (NativeMethods.IsRunningAsAdmin())
             {
@@ -127,8 +133,8 @@ namespace HappKillSwitch
         {
             Text = "HappKillSwitch — Защита приложений от отвала VPN";
             Font = new Font("Segoe UI", 9.5f);
-            Size = new Size(840, 800);
-            MinimumSize = new Size(760, 680);
+            Size = new Size(840, 840);
+            MinimumSize = new Size(760, 720);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 250);
 
@@ -150,7 +156,7 @@ namespace HappKillSwitch
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // VPN Group
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // Target Apps Group
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Action & Options Group
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 128f)); // Log
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 185f)); // Log & Diagnostics Group
 
             // 0. Status Banner
             _bannerPanel = new Panel();
@@ -534,18 +540,68 @@ namespace HappKillSwitch
             actionGrid.Controls.Add(_autoStartCheck, 0, 3);
             actionGroup.Controls.Add(actionGrid);
 
-            // 5. Log
+            // 5. Log & Diagnostics Group
+            GroupBox logGroup = new GroupBox();
+            logGroup.Text = "4. Журнал событий и диагностика причин блокировки";
+            logGroup.Dock = DockStyle.Fill;
+            logGroup.Padding = new Padding(8, 6, 8, 8);
+            logGroup.BackColor = Color.White;
+            logGroup.Margin = new Padding(0, 0, 0, 0);
+
+            TableLayoutPanel logLayout = new TableLayoutPanel();
+            logLayout.Dock = DockStyle.Fill;
+            logLayout.ColumnCount = 1;
+            logLayout.RowCount = 2;
+            logLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            logLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            FlowLayoutPanel logToolbar = new FlowLayoutPanel();
+            logToolbar.Dock = DockStyle.Fill;
+            logToolbar.AutoSize = true;
+            logToolbar.WrapContents = true;
+            logToolbar.Margin = new Padding(0, 0, 0, 5);
+
+            _copyLogBtn = new Button();
+            _copyLogBtn.Text = "Копировать лог и диагностику";
+            _copyLogBtn.AutoSize = true;
+            _copyLogBtn.Padding = new Padding(8, 2, 8, 2);
+            _copyLogBtn.Margin = new Padding(0, 0, 8, 2);
+            _copyLogBtn.Click += delegate { CopyDiagnosticsToClipboard(); };
+
+            _saveLogBtn = new Button();
+            _saveLogBtn.Text = "Сохранить лог в файл...";
+            _saveLogBtn.AutoSize = true;
+            _saveLogBtn.Padding = new Padding(8, 2, 8, 2);
+            _saveLogBtn.Margin = new Padding(0, 0, 8, 2);
+            _saveLogBtn.Click += delegate { SaveDiagnosticsToFile(); };
+
+            _clearLogBtn = new Button();
+            _clearLogBtn.Text = "Очистить журнал";
+            _clearLogBtn.AutoSize = true;
+            _clearLogBtn.Padding = new Padding(8, 2, 8, 2);
+            _clearLogBtn.Margin = new Padding(0, 0, 0, 2);
+            _clearLogBtn.Click += delegate { ClearLogJournal(); };
+
+            logToolbar.Controls.Add(_copyLogBtn);
+            logToolbar.Controls.Add(_saveLogBtn);
+            logToolbar.Controls.Add(_clearLogBtn);
+
             _logBox = new ListBox();
             _logBox.Dock = DockStyle.Fill;
             _logBox.Font = new Font("Consolas", 8.5f);
             _logBox.IntegralHeight = false;
+            _logBox.HorizontalScrollbar = true;
+
+            logLayout.Controls.Add(logToolbar, 0, 0);
+            logLayout.Controls.Add(_logBox, 0, 1);
+            logGroup.Controls.Add(logLayout);
 
             root.Controls.Add(_bannerPanel, 0, 0);
             root.Controls.Add(_adminBarPanel, 0, 1);
             root.Controls.Add(vpnGroup, 0, 2);
             root.Controls.Add(appsGroup, 0, 3);
             root.Controls.Add(actionGroup, 0, 4);
-            root.Controls.Add(_logBox, 0, 5);
+            root.Controls.Add(logGroup, 0, 5);
 
             Controls.Add(root);
         }
@@ -564,6 +620,9 @@ namespace HappKillSwitch
             _trayToggleItem = new ToolStripMenuItem("Поставить на паузу");
             _trayToggleItem.Click += delegate { ToggleMonitoring(); };
 
+            ToolStripMenuItem copyDiagItem = new ToolStripMenuItem("Скопировать лог и диагностику");
+            copyDiagItem.Click += delegate { CopyDiagnosticsToClipboard(); };
+
             ToolStripMenuItem unblockItem = new ToolStripMenuItem("Снять все блокировки");
             unblockItem.Click += delegate
             {
@@ -576,6 +635,7 @@ namespace HappKillSwitch
 
             menu.Items.Add(openItem);
             menu.Items.Add(_trayToggleItem);
+            menu.Items.Add(copyDiagItem);
             menu.Items.Add(unblockItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
@@ -997,6 +1057,7 @@ namespace HappKillSwitch
                 _lastMonitoringState = true;
 
                 VpnCheckResult check = _monitor.CheckVpn(_settings);
+                _lastCheckResult = check;
 
                 if (_lastConnectedState == null || _lastConnectedState.Value != check.IsConnected)
                 {
@@ -1008,15 +1069,25 @@ namespace HappKillSwitch
                     }
                     else
                     {
-                        AppendLog("ВНИМАНИЕ: VPN отключён! " + check.Summary);
-                        _enforcer.EnforceBlockedState(_settings);
+                        string reason = string.Format("{0} — {1}", check.ReasonCode, check.Summary);
+                        AppendLog(string.Format("ВНИМАНИЕ — VPN ОТКЛЮЧЁН [{0}]: {1}", check.ReasonCode, check.Summary));
+                        if (!string.IsNullOrEmpty(check.DiagnosticDetail))
+                        {
+                            AppendLog("Подробности проверки: " + check.DiagnosticDetail);
+                        }
+                        if (!_isDemoMode)
+                        {
+                            DiagnosticLogger.RecordIncidentSnapshot(_settings, check, "Сработала блокировка: " + check.ReasonCode);
+                        }
+                        _enforcer.EnforceBlockedState(_settings, reason);
                     }
                     _lastConnectedState = check.IsConnected;
                 }
                 else if (!check.IsConnected)
                 {
                     // Continuously guard against launching blocked apps while VPN is down
-                    _enforcer.EnforceBlockedState(_settings);
+                    string reason = string.Format("{0} — {1}", check.ReasonCode, check.Summary);
+                    _enforcer.EnforceBlockedState(_settings, reason);
                 }
 
                 UpdateStatusBanner(check);
@@ -1221,6 +1292,106 @@ namespace HappKillSwitch
             }
         }
 
+        private void LoadPreviousSessionLogTail()
+        {
+            if (_isDemoMode)
+            {
+                return;
+            }
+            List<string> prev = DiagnosticLogger.ReadRecentLogTail(25);
+            if (prev.Count == 0)
+            {
+                return;
+            }
+            _logBox.Items.Add("--- Предыдущая сессия (из happkillswitch.log) ---");
+            for (int i = 0; i < prev.Count; i++)
+            {
+                _logBox.Items.Add(prev[i]);
+            }
+            _logBox.Items.Add("--- Текущая сессия ---");
+            if (_logBox.Items.Count > 0)
+            {
+                _logBox.TopIndex = _logBox.Items.Count - 1;
+            }
+        }
+
+        private List<string> GetUiLogLines()
+        {
+            List<string> list = new List<string>();
+            for (int i = 0; i < _logBox.Items.Count; i++)
+            {
+                object item = _logBox.Items[i];
+                if (item != null)
+                {
+                    list.Add(item.ToString());
+                }
+            }
+            return list;
+        }
+
+        private void CopyDiagnosticsToClipboard()
+        {
+            if (_isDemoMode)
+            {
+                return;
+            }
+            try
+            {
+                VpnCheckResult currentCheck = _lastCheckResult ?? _monitor.CheckVpn(_settings);
+                string report = DiagnosticLogger.BuildFullExportText(_settings, currentCheck, GetUiLogLines());
+                Clipboard.SetText(report);
+                AppendLog("Лог и диагностический отчёт скопированы в буфер обмена (можно вставить Ctrl+V).");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Не удалось скопировать лог в буфер обмена: " + ex.Message);
+            }
+        }
+
+        private void SaveDiagnosticsToFile()
+        {
+            if (_isDemoMode)
+            {
+                return;
+            }
+            try
+            {
+                using (SaveFileDialog sfd = new SaveFileDialog())
+                {
+                    sfd.Title = "Сохранить лог и диагностический отчёт";
+                    sfd.Filter = "Текстовый файл (*.txt)|*.txt|Файл журнала (*.log)|*.log|Все файлы (*.*)|*.*";
+                    sfd.FileName = string.Format("HappKillSwitch-diag-{0}.txt", DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss"));
+                    string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    if (!string.IsNullOrEmpty(desktop) && Directory.Exists(desktop))
+                    {
+                        sfd.InitialDirectory = desktop;
+                    }
+
+                    if (sfd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        VpnCheckResult currentCheck = _lastCheckResult ?? _monitor.CheckVpn(_settings);
+                        string report = DiagnosticLogger.BuildFullExportText(_settings, currentCheck, GetUiLogLines());
+                        System.IO.File.WriteAllText(sfd.FileName, report, new System.Text.UTF8Encoding(false));
+                        AppendLog("Лог и диагностический отчёт сохранены: " + Path.GetFileName(sfd.FileName));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Не удалось сохранить отчёт: " + ex.Message);
+            }
+        }
+
+        private void ClearLogJournal()
+        {
+            _logBox.Items.Clear();
+            if (!_isDemoMode)
+            {
+                DiagnosticLogger.ClearPersistentLog();
+            }
+            AppendLog("Журнал событий очищен.");
+        }
+
         public void AppendLog(string message)
         {
             if (IsDisposed)
@@ -1233,15 +1404,21 @@ namespace HappKillSwitch
                 return;
             }
 
-            string line = string.Format("[{0}] {1}", DateTime.Now.ToString("HH:mm:ss"), message);
-            _logBox.Items.Add(line);
-            while (_logBox.Items.Count > 200)
+            string uiLine = string.Format("[{0}] {1}", DateTime.Now.ToString("HH:mm:ss"), message);
+            _logBox.Items.Add(uiLine);
+            while (_logBox.Items.Count > 250)
             {
                 _logBox.Items.RemoveAt(0);
             }
             if (_logBox.Items.Count > 0)
             {
                 _logBox.TopIndex = _logBox.Items.Count - 1;
+            }
+
+            if (!_isDemoMode)
+            {
+                string fileLine = string.Format("[{0}] {1}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), message);
+                DiagnosticLogger.AppendPersistentLog(fileLine);
             }
         }
 

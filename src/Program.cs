@@ -480,6 +480,48 @@ namespace HappKillSwitch
                 lines.Add("[FAIL] Task Scheduler Autostart XML & Query threw: " + ex.Message);
             }
 
+            // Test 7: Diagnostic Logger & Path Masking
+            try
+            {
+                string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string maskedSample = DiagnosticLogger.MaskSensitivePaths(userProf + @"\Desktop\app.exe");
+                VpnCheckResult fakeFail = new VpnCheckResult();
+                fakeFail.IsConnected = false;
+                fakeFail.ReasonCode = "HAPP_PROBE_FAILED";
+                fakeFail.Summary = "Тестовый сбой канала";
+                fakeFail.DiagnosticDetail = "Proxy 127.0.0.1:10809 -> Timeout";
+                AppSettings diagSettings = new AppSettings();
+                TargetApp dApp = new TargetApp();
+                dApp.Name = "DemoApp";
+                dApp.ExePath = userProf + @"\Desktop\demo.exe";
+                dApp.Enabled = true;
+                diagSettings.TargetApps.Add(dApp);
+
+                string snap = DiagnosticLogger.BuildDiagnosticSnapshot(diagSettings, fakeFail, "SelfTest");
+                bool userHidden = string.IsNullOrEmpty(Environment.UserName) ||
+                                  Environment.UserName.Length < 2 ||
+                                  (maskedSample.Contains("<USER>") &&
+                                   maskedSample.IndexOf(Environment.UserName, StringComparison.OrdinalIgnoreCase) < 0 &&
+                                   snap.IndexOf(@"\Users\" + Environment.UserName, StringComparison.OrdinalIgnoreCase) < 0);
+
+                if (userHidden &&
+                    snap.Contains("HAPP_PROBE_FAILED") &&
+                    snap.Contains("СЕТЕВЫЕ АДАПТЕРЫ WINDOWS"))
+                {
+                    lines.Add("[PASS] Diagnostic Logger & Path Masking: snapshot generated and user profile path masked as <USER>.");
+                }
+                else
+                {
+                    allPass = false;
+                    lines.Add("[FAIL] Diagnostic Logger & Path Masking: missing expected sections or path not masked.");
+                }
+            }
+            catch (Exception ex)
+            {
+                allPass = false;
+                lines.Add("[FAIL] Diagnostic Logger & Path Masking threw: " + ex.Message);
+            }
+
             string output = string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;
             if (!string.IsNullOrEmpty(reportPath))
             {
@@ -533,7 +575,7 @@ namespace HappKillSwitch
 
             string[] logsActive = new string[]
             {
-                "[18:20:02] Запущено в обычном режиме (режим закрытия процессов работает без прав админа).",
+                "[18:20:02] Запущено (v1.2.0) в обычном режиме (режим закрытия процессов работает без прав админа).",
                 "[18:20:03] VPN подключён: HAPP активен • xray.exe • прокси 127.0.0.1:•••••",
                 "[18:20:07] Проверка канала через туннель HAPP: ОК (42 мс)."
             };
@@ -558,11 +600,11 @@ namespace HappKillSwitch
 
             string[] logsBlocked = new string[]
             {
-                "[18:24:11] Запущено с правами Администратора (доступны все режимы защиты).",
-                "[18:24:15] ВНИМАНИЕ: VPN отключён! HAPP отключён (ядро xray / sing-box / tun2proxy не запущено)",
-                "[18:24:15] Остановлен процесс: Торрент-клиент (пример) (PID 4120)",
-                "[18:24:15] Брандмауэр: заблокирован интернет для 3 прилож.",
-                "[18:24:19] Остановлен процесс: Торрент-клиент (пример) (PID 5892) — запуск без VPN запрещён"
+                "[18:24:11] Запущено (v1.2.0) с правами Администратора (доступны все режимы защиты).",
+                "[18:24:15] ВНИМАНИЕ — VPN ОТКЛЮЧЁН [HAPP_NO_ENGINE]: HAPP отключён (ядро xray / sing-box / tun2proxy не запущено)",
+                "[18:24:15] Подробности проверки: Не найдены процессы ядра (xray.exe / sing-box.exe / tun2proxy-bin.exe).",
+                "[18:24:15] Остановлен процесс: Торрент-клиент (пример) (PID 4120) | Причина: HAPP_NO_ENGINE",
+                "[18:24:15] Брандмауэр: заблокирован интернет для 3 прилож. | Причина: HAPP_NO_ENGINE"
             };
 
             using (MainForm f2 = new MainForm(sBlocked, cBlocked, logsBlocked, false))

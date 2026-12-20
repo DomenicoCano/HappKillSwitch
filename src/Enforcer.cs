@@ -56,6 +56,11 @@ namespace HappKillSwitch
 
         public int EnforceBlockedState(AppSettings settings)
         {
+            return EnforceBlockedState(settings, "VPN отключён");
+        }
+
+        public int EnforceBlockedState(AppSettings settings, string reasonText)
+        {
             if (settings == null || settings.TargetApps == null)
             {
                 return 0;
@@ -67,7 +72,7 @@ namespace HappKillSwitch
             if (settings.ActionMode == AppSettings.ActionKillProcess ||
                 settings.ActionMode == AppSettings.ActionKillAndFirewall)
             {
-                killedCount = KillMatchingProcesses(activeTargets);
+                killedCount = KillMatchingProcesses(activeTargets, reasonText);
             }
 
             if (settings.ActionMode == AppSettings.ActionFirewallBlock ||
@@ -75,7 +80,7 @@ namespace HappKillSwitch
             {
                 if (!_firewallRulesActive)
                 {
-                    ApplyFirewallBlocks(activeTargets);
+                    ApplyFirewallBlocks(activeTargets, reasonText);
                 }
             }
             else if (_firewallRulesActive)
@@ -110,6 +115,11 @@ namespace HappKillSwitch
         }
 
         public int KillMatchingProcesses(IList<TargetApp> targets)
+        {
+            return KillMatchingProcesses(targets, "VPN отключён");
+        }
+
+        public int KillMatchingProcesses(IList<TargetApp> targets, string reasonText)
         {
             if (targets == null || targets.Count == 0)
             {
@@ -162,7 +172,10 @@ namespace HappKillSwitch
                                     _killedByUsPaths.Add(procPath);
                                 }
 
-                                Log(string.Format("Остановлен процесс: {0} (PID {1})", displayName, p.Id));
+                                Log(string.Format("Остановлен процесс: {0} (PID {1}) | Причина: {2}",
+                                    displayName,
+                                    p.Id,
+                                    string.IsNullOrEmpty(reasonText) ? "VPN отключён" : reasonText));
                                 break;
                             }
                         }
@@ -230,6 +243,11 @@ namespace HappKillSwitch
 
         public bool ApplyFirewallBlocks(IList<TargetApp> targets)
         {
+            return ApplyFirewallBlocks(targets, "VPN отключён");
+        }
+
+        public bool ApplyFirewallBlocks(IList<TargetApp> targets, string reasonText)
+        {
             if (targets == null || targets.Count == 0)
             {
                 return false;
@@ -255,6 +273,7 @@ namespace HappKillSwitch
                 Type ruleType = Type.GetTypeFromProgID("HNetCfg.FWRule");
 
                 int created = 0;
+                List<string> blockedNames = new List<string>();
                 for (int i = 0; i < targets.Count; i++)
                 {
                     TargetApp app = targets[i];
@@ -269,13 +288,17 @@ namespace HappKillSwitch
 
                     EnsureBlockRule(rules, ruleType, outName, app.ExePath, 2); // Outbound
                     EnsureBlockRule(rules, ruleType, inName, app.ExePath, 1);  // Inbound
+                    blockedNames.Add(string.IsNullOrEmpty(app.Name) ? Path.GetFileName(app.ExePath) : app.Name);
                     created++;
                 }
 
                 _firewallRulesActive = created > 0;
                 if (created > 0)
                 {
-                    Log(string.Format("Брандмауэр: заблокирован интернет для {0} прилож.", created));
+                    Log(string.Format("Брандмауэр: заблокирован интернет для {0} прилож. ({1}) | Причина: {2}",
+                        created,
+                        string.Join(", ", blockedNames.ToArray()),
+                        string.IsNullOrEmpty(reasonText) ? "VPN отключён" : reasonText));
                 }
                 return true;
             }
